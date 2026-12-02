@@ -11,6 +11,7 @@ import boardRoutes from './routes/board.routes.js';
 import listRoutes from './routes/list.routes.js';
 import cardRoutes from './routes/card.routes.js';
 import notificationRoutes from './routes/notification.routes.js';
+import analyticsRoutes from './routes/analytics.routes.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
 const app = express();
@@ -50,6 +51,7 @@ app.get('/', (_req, res) => {
       lists: '/api/lists',
       cards: '/api/cards',
       notifications: '/api/notifications',
+      analytics: '/api/analytics',
     },
   });
 });
@@ -75,6 +77,7 @@ app.use('/api/boards', boardRoutes);
 app.use('/api/lists', listRoutes);
 app.use('/api/cards', cardRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/analytics', analyticsRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
