@@ -1,7 +1,7 @@
 {
-  "name": "cg-taskflow-backend",
+  "name": "codegeeks-tasks-backend",
   "version": "1.0.0",
-  "description": "Express + MySQL backend for CG TaskFlow (Auth & User Profile)",
+  "description": "Express + MySQL backend for CodeGeeks Tasks (Auth & User Profile)",
   "type": "module",
   "main": "src/server.js",
   "scripts": {

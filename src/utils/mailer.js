@@ -39,7 +39,7 @@ function renderBrandedEmail({ heading, bodyHtml, ctaLabel, ctaUrl, footerNote })
           <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;">
             <tr>
               <td style="padding:20px 28px;border-bottom:1px solid #e5e7eb;">
-                <span style="font-size:16px;font-weight:700;color:#111827;letter-spacing:-0.01em;">CG TaskFlow</span>
+                <span style="font-size:16px;font-weight:700;color:#111827;letter-spacing:-0.01em;">CodeGeeks Tasks</span>
               </td>
             </tr>
             <tr>
@@ -78,12 +78,12 @@ export async function sendPasswordResetEmail({ to, name, resetUrl }) {
   await mailer.sendMail({
     from: env.smtp.from,
     to,
-    subject: 'Reset your CG TaskFlow password',
+    subject: 'Reset your CodeGeeks Tasks password',
     text: `Hi ${name},\n\nClick the link below to reset your password (expires in 1 hour):\n${resetUrl}\n\nIf you did not request this, you can safely ignore this email.`,
     html: renderBrandedEmail({
       badge: 'Security',
       heading: 'Reset your password',
-      bodyHtml: `Hi <strong>${escapeHtml(name)}</strong>,<br /><br />We received a request to reset your CG TaskFlow password. Click the button below to choose a new password. This link expires in 1 hour.`,
+      bodyHtml: `Hi <strong>${escapeHtml(name)}</strong>,<br /><br />We received a request to reset your CodeGeeks Tasks password. Click the button below to choose a new password. This link expires in 1 hour.`,
       ctaLabel: 'Reset Password',
       ctaUrl: resetUrl,
       footerNote: 'If you did not request a password reset, you can safely ignore this email.',
@@ -103,7 +103,7 @@ export async function sendWorkspaceInviteEmail({ to, inviterName, workspaceName,
   await mailer.sendMail({
     from: env.smtp.from,
     to,
-    subject: `${inviterName} invited you to join ${workspaceName} on CG TaskFlow`,
+    subject: `${inviterName} invited you to join ${workspaceName} on CodeGeeks Tasks`,
     text: `${inviterName} invited you to join the "${workspaceName}" workspace as a ${role}.\n\nAccept the invitation here (expires in 7 days):\n${inviteUrl}`,
     html: renderBrandedEmail({
       badge: 'Workspace Invitation',
@@ -129,7 +129,7 @@ export async function sendBoardInviteEmail({ to, inviterName, boardTitle, invite
     from: env.smtp.from,
     to,
     subject: `${inviterName} invited you to the board "${boardTitle}"`,
-    text: `${inviterName} invited you to join the private board "${boardTitle}" on CG TaskFlow as a ${role}.\n\nAccept the invitation (locked to ${to}, expires in 7 days):\n${inviteUrl}`,
+    text: `${inviterName} invited you to join the private board "${boardTitle}" on CodeGeeks Tasks as a ${role}.\n\nAccept the invitation (locked to ${to}, expires in 7 days):\n${inviteUrl}`,
     html: renderBrandedEmail({
       badge: 'Private Board Invitation',
       heading: `You're invited to "${boardTitle}"`,

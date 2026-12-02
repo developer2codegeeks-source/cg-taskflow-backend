@@ -40,7 +40,7 @@ app.use(cookieParser());
 app.get('/', (_req, res) => {
   res.status(200).json({
     success: true,
-    message: 'CG TaskFlow API is running',
+    message: 'CodeGeeks Tasks API is running',
     endpoints: {
       health: '/api/health',
       auth: '/api/auth',
