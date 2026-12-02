@@ -1,4 +1,4 @@
-import { pool } from '../config/db.js';
+import { pool, withTransaction } from '../config/db.js';
 import { AppError } from '../utils/errors.js';
 import { generateId } from '../utils/crypto.js';
 import { getBoardAccess } from './board.service.js';
@@ -119,17 +119,23 @@ export async function createList(userId, { boardId, title }) {
     throw new AppError('You do not have permission to edit this board', 403);
   }
 
-  const [maxRows] = await pool.execute(
-    'SELECT COALESCE(MAX(position), -1) AS max_pos FROM lists WHERE board_id = ? AND is_archived = FALSE',
-    [boardId]
-  );
-  const nextPosition = Number(maxRows[0].max_pos) + 1;
   const id = generateId();
 
-  await pool.execute(
-    'INSERT INTO lists (id, board_id, title, position) VALUES (?, ?, ?, ?)',
-    [id, boardId, title, nextPosition]
-  );
+  await withTransaction(async (connection) => {
+    // Lock parent board row so concurrent list creations receive distinct positions
+    await connection.execute('SELECT id FROM boards WHERE id = ? FOR UPDATE', [boardId]);
+
+    const [maxRows] = await connection.execute(
+      'SELECT COALESCE(MAX(position), -1) AS max_pos FROM lists WHERE board_id = ? AND is_archived = FALSE',
+      [boardId]
+    );
+    const nextPosition = Number(maxRows[0].max_pos) + 1;
+
+    await connection.execute(
+      'INSERT INTO lists (id, board_id, title, position) VALUES (?, ?, ?, ?)',
+      [id, boardId, title, nextPosition]
+    );
+  });
 
   const [rows] = await pool.execute('SELECT * FROM lists WHERE id = ? LIMIT 1', [id]);
   return { ...formatList(rows[0]), cards: [] };
@@ -165,17 +171,21 @@ export async function updateList(listId, userId, updates) {
   }
 
   if (updates.position !== undefined) {
-    const [siblings] = await pool.execute(
-      'SELECT id FROM lists WHERE board_id = ? AND is_archived = FALSE AND id != ? ORDER BY position ASC, created_at ASC',
-      [list.board_id, listId]
-    );
-    const orderedIds = siblings.map((s) => s.id);
-    const clampedPos = Math.max(0, Math.min(updates.position, orderedIds.length));
-    orderedIds.splice(clampedPos, 0, listId);
+    await withTransaction(async (connection) => {
+      await connection.execute('SELECT id FROM boards WHERE id = ? FOR UPDATE', [list.board_id]);
 
-    for (let i = 0; i < orderedIds.length; i += 1) {
-      await pool.execute('UPDATE lists SET position = ? WHERE id = ?', [i, orderedIds[i]]);
-    }
+      const [siblings] = await connection.execute(
+        'SELECT id FROM lists WHERE board_id = ? AND is_archived = FALSE AND id != ? ORDER BY position ASC, created_at ASC FOR UPDATE',
+        [list.board_id, listId]
+      );
+      const orderedIds = siblings.map((s) => s.id);
+      const clampedPos = Math.max(0, Math.min(updates.position, orderedIds.length));
+      orderedIds.splice(clampedPos, 0, listId);
+
+      for (let i = 0; i < orderedIds.length; i += 1) {
+        await connection.execute('UPDATE lists SET position = ? WHERE id = ?', [i, orderedIds[i]]);
+      }
+    });
   }
 
   const [updated] = await pool.execute('SELECT * FROM lists WHERE id = ? LIMIT 1', [listId]);

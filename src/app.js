@@ -3,7 +3,14 @@ import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
-import { testDbConnection } from './config/db.js';
+import { getPoolStats, testDbConnection } from './config/db.js';
+import {
+  apiRateLimiter,
+  getLoadStats,
+  loadShedder,
+  requestTimeout,
+  writeRateLimiter,
+} from './middleware/loadManager.js';
 import authRoutes from './routes/auth.routes.js';
 import userRoutes from './routes/user.routes.js';
 import workspaceRoutes from './routes/workspace.routes.js';
@@ -36,6 +43,10 @@ app.use(
 );
 app.use(express.json({ limit: '6mb' }));
 app.use(cookieParser());
+app.use(loadShedder);
+app.use(requestTimeout);
+app.use('/api', apiRateLimiter);
+app.use('/api', writeRateLimiter);
 
 app.get('/', (_req, res) => {
   res.status(200).json({
@@ -57,7 +68,13 @@ app.get('/', (_req, res) => {
 app.get('/api/health', async (_req, res) => {
   try {
     await testDbConnection();
-    res.status(200).json({ success: true, status: 'ok', database: 'connected' });
+    res.status(200).json({
+      success: true,
+      status: 'ok',
+      database: 'connected',
+      load: getLoadStats(),
+      dbPool: getPoolStats(),
+    });
   } catch (err) {
     res.status(503).json({
       success: false,

@@ -1,4 +1,4 @@
-import { pool } from '../config/db.js';
+import { pool, withTransaction } from '../config/db.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { generateId, generateRandomToken, hashToken } from '../utils/crypto.js';
@@ -215,25 +215,24 @@ export async function inviteToWorkspace(workspaceId, inviterId, { email, role })
 
 export async function acceptWorkspaceInvitation(userId, userEmail, token) {
   const tokenHash = hashToken(token);
-  const [rows] = await pool.execute(
-    `SELECT * FROM workspace_invitations
-     WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > UTC_TIMESTAMP()
-     LIMIT 1`,
-    [tokenHash]
-  );
 
-  if (rows.length === 0) {
-    throw new AppError('Invitation is invalid or has expired', 400);
-  }
+  const workspaceId = await withTransaction(async (connection) => {
+    // Lock single-use invitation row to prevent concurrent double-acceptance
+    const [rows] = await connection.execute(
+      `SELECT * FROM workspace_invitations
+       WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > UTC_TIMESTAMP()
+       LIMIT 1 FOR UPDATE`,
+      [tokenHash]
+    );
 
-  const invitation = rows[0];
-  if (invitation.email.toLowerCase() !== userEmail.toLowerCase()) {
-    throw new AppError('This invitation was sent to a different email address', 403);
-  }
+    if (rows.length === 0) {
+      throw new AppError('Invitation is invalid or has expired', 400);
+    }
 
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+    const invitation = rows[0];
+    if (invitation.email.toLowerCase() !== userEmail.toLowerCase()) {
+      throw new AppError('This invitation was sent to a different email address', 403);
+    }
 
     await connection.execute(
       `INSERT INTO workspace_members (id, workspace_id, user_id, role)
@@ -242,44 +241,48 @@ export async function acceptWorkspaceInvitation(userId, userEmail, token) {
       [generateId(), invitation.workspace_id, userId, invitation.role]
     );
 
-    await connection.execute(
-      'UPDATE workspace_invitations SET accepted_at = UTC_TIMESTAMP() WHERE id = ?',
+    const [updateRes] = await connection.execute(
+      'UPDATE workspace_invitations SET accepted_at = UTC_TIMESTAMP() WHERE id = ? AND accepted_at IS NULL',
       [invitation.id]
     );
 
-    await connection.commit();
-  } catch (err) {
-    await connection.rollback();
-    throw err;
-  } finally {
-    connection.release();
-  }
+    if (updateRes.affectedRows === 0) {
+      throw new AppError('Invitation has already been accepted', 409);
+    }
 
-  return getWorkspaceById(invitation.workspace_id, userId);
+    return invitation.workspace_id;
+  });
+
+  return getWorkspaceById(workspaceId, userId);
 }
 
 export async function updateWorkspaceMemberRole(workspaceId, actorId, targetUserId, newRole) {
   await requireWorkspaceRole(workspaceId, actorId, ['admin']);
 
-  const target = await getWorkspaceMembership(workspaceId, targetUserId);
-  if (!target) {
-    throw new AppError('Member not found in this workspace', 404);
-  }
-
-  if (target.role === 'admin' && newRole !== 'admin') {
-    const [admins] = await pool.execute(
-      "SELECT COUNT(*) AS count FROM workspace_members WHERE workspace_id = ? AND role = 'admin'",
+  await withTransaction(async (connection) => {
+    // Lock admin rows so two concurrent demotions cannot leave a workspace with 0 admins
+    const [members] = await connection.execute(
+      'SELECT user_id, role FROM workspace_members WHERE workspace_id = ? FOR UPDATE',
       [workspaceId]
     );
-    if (Number(admins[0].count) <= 1) {
-      throw new AppError('Cannot demote the last admin of a workspace', 400);
-    }
-  }
 
-  await pool.execute(
-    'UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?',
-    [newRole, workspaceId, targetUserId]
-  );
+    const target = members.find((m) => m.user_id === targetUserId);
+    if (!target) {
+      throw new AppError('Member not found in this workspace', 404);
+    }
+
+    if (target.role === 'admin' && newRole !== 'admin') {
+      const adminCount = members.filter((m) => m.role === 'admin').length;
+      if (adminCount <= 1) {
+        throw new AppError('Cannot demote the last admin of a workspace', 400);
+      }
+    }
+
+    await connection.execute(
+      'UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?',
+      [newRole, workspaceId, targetUserId]
+    );
+  });
 
   return getWorkspaceById(workspaceId, actorId);
 }

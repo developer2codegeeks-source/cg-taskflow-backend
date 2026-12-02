@@ -2,6 +2,7 @@ import amqp from 'amqplib';
 import { env } from '../config/env.js';
 import { pool } from '../config/db.js';
 import { generateId } from '../utils/crypto.js';
+import { logMajorError } from '../utils/errorLogger.js';
 
 const QUEUE_NAME = 'cg_taskflow.notifications';
 
@@ -47,11 +48,17 @@ async function getRecipients(boardId, cardId, actorId) {
   return [...recipientIds].filter((id) => id !== actorId);
 }
 
-async function createNotification({ userId, boardId, cardId, type, title, body }) {
+async function createNotificationsBatch(userIds, { boardId, cardId, type, title, body }) {
+  if (!userIds || userIds.length === 0) return;
+  const placeholders = userIds.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
+  const values = [];
+  for (const userId of userIds) {
+    values.push(generateId(), userId, boardId || null, cardId || null, type, title, body || null);
+  }
   await pool.execute(
     `INSERT INTO notifications (id, user_id, board_id, card_id, type, title, body)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [generateId(), userId, boardId || null, cardId || null, type, title, body || null]
+     VALUES ${placeholders}`,
+    values
   );
 }
 
@@ -60,8 +67,7 @@ async function handleEvent(eventName, data) {
 
   if (eventName === 'card.assigned') {
     if (data.targetUserId && data.targetUserId !== data.actorId) {
-      await createNotification({
-        userId: data.targetUserId,
+      await createNotificationsBatch([data.targetUserId], {
         boardId: data.boardId,
         cardId: data.cardId,
         type: 'card_assigned',
@@ -75,58 +81,46 @@ async function handleEvent(eventName, data) {
   const recipients = await getRecipients(data.boardId, data.cardId, data.actorId);
 
   if (eventName === 'card.created') {
-    for (const userId of recipients) {
-      await createNotification({
-        userId,
-        boardId: data.boardId,
-        cardId: data.cardId,
-        type: 'card_created',
-        title: `New card "${data.cardTitle}"`,
-        body: `Added to ${data.listTitle || 'board'} by ${actorName}`,
-      });
-    }
+    await createNotificationsBatch(recipients, {
+      boardId: data.boardId,
+      cardId: data.cardId,
+      type: 'card_created',
+      title: `New card "${data.cardTitle}"`,
+      body: `Added to ${data.listTitle || 'board'} by ${actorName}`,
+    });
     return;
   }
 
   if (eventName === 'card.moved') {
-    for (const userId of recipients) {
-      await createNotification({
-        userId,
-        boardId: data.boardId,
-        cardId: data.cardId,
-        type: 'card_moved',
-        title: `"${data.cardTitle}" moved to ${data.toList}`,
-        body: `Moved by ${actorName}`,
-      });
-    }
+    await createNotificationsBatch(recipients, {
+      boardId: data.boardId,
+      cardId: data.cardId,
+      type: 'card_moved',
+      title: `"${data.cardTitle}" moved to ${data.toList}`,
+      body: `Moved by ${actorName}`,
+    });
     return;
   }
 
   if (eventName === 'card.commented') {
-    for (const userId of recipients) {
-      await createNotification({
-        userId,
-        boardId: data.boardId,
-        cardId: data.cardId,
-        type: 'card_comment',
-        title: `New comment on "${data.cardTitle}"`,
-        body: `${actorName}: ${data.content?.slice(0, 140) || ''}`,
-      });
-    }
+    await createNotificationsBatch(recipients, {
+      boardId: data.boardId,
+      cardId: data.cardId,
+      type: 'card_comment',
+      title: `New comment on "${data.cardTitle}"`,
+      body: `${actorName}: ${data.content?.slice(0, 140) || ''}`,
+    });
     return;
   }
 
   if (eventName === 'card.deleted') {
-    for (const userId of recipients) {
-      await createNotification({
-        userId,
-        boardId: data.boardId,
-        cardId: null,
-        type: 'card_deleted',
-        title: `Card "${data.cardTitle}" deleted`,
-        body: `Deleted by ${actorName}`,
-      });
-    }
+    await createNotificationsBatch(recipients, {
+      boardId: data.boardId,
+      cardId: null,
+      type: 'card_deleted',
+      title: `Card "${data.cardTitle}" deleted`,
+      body: `Deleted by ${actorName}`,
+    });
   }
 }
 
@@ -154,13 +148,23 @@ async function startWorker() {
       console.log(`[Worker] Processed ${parsed.event}`);
       channel.ack(msg);
     } catch (err) {
-      console.error('[Worker] Failed to process message:', err.message);
+      logMajorError({
+        level: 'ERROR',
+        source: 'rabbitmq-worker',
+        err,
+        message: `Failed to process RabbitMQ message: ${err.message}`,
+      });
       channel.nack(msg, false, false);
     }
   });
 }
 
 startWorker().catch((err) => {
-  console.error('[Worker] Fatal error:', err.message);
+  logMajorError({
+    level: 'CRITICAL',
+    source: 'rabbitmq-worker-fatal',
+    err,
+    message: `Worker fatal crash: ${err.message}`,
+  });
   process.exit(1);
 });

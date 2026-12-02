@@ -1,5 +1,6 @@
 import { ZodError } from 'zod';
 import { env } from '../config/env.js';
+import { logMajorError } from '../utils/errorLogger.js';
 
 export function notFoundHandler(req, res) {
   res.status(404).json({
@@ -8,7 +9,7 @@ export function notFoundHandler(req, res) {
   });
 }
 
-export function errorHandler(err, _req, res, _next) {
+export function errorHandler(err, req, res, _next) {
   if (err instanceof ZodError) {
     return res.status(400).json({
       success: false,
@@ -21,6 +22,19 @@ export function errorHandler(err, _req, res, _next) {
   }
 
   const statusCode = err.statusCode || 500;
+  const isDbError = Boolean(err?.errno || err?.sqlState || err?.code?.startsWith?.('ER_'));
+
+  // Log all major errors (5xx, database failures, deadlocks, or critical server faults)
+  if (statusCode >= 500 || isDbError) {
+    logMajorError({
+      level: statusCode >= 500 ? 'CRITICAL' : 'ERROR',
+      source: 'express-http',
+      err,
+      req,
+      statusCode,
+    });
+  }
+
   const payload = {
     success: false,
     message: err.message || 'Internal server error',

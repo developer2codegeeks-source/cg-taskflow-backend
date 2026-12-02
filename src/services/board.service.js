@@ -1,4 +1,4 @@
-import { pool } from '../config/db.js';
+import { pool, withTransaction } from '../config/db.js';
 import { env } from '../config/env.js';
 import { AppError } from '../utils/errors.js';
 import { generateId, generateRandomToken, hashToken } from '../utils/crypto.js';
@@ -409,28 +409,27 @@ export async function revokeBoardInvitation(boardId, invitationId, userId) {
 
 export async function acceptBoardInvitation(userId, userEmail, token) {
   const tokenHash = hashToken(token);
-  const [rows] = await pool.execute(
-    `SELECT * FROM board_invitations
-     WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > UTC_TIMESTAMP()
-     LIMIT 1`,
-    [tokenHash]
-  );
 
-  if (rows.length === 0) {
-    throw new AppError('This invitation link is invalid, already used, or expired', 400);
-  }
-
-  const invitation = rows[0];
-  if (invitation.email.toLowerCase() !== userEmail.toLowerCase()) {
-    throw new AppError(
-      `This private invitation was sent to ${invitation.email}. Please sign in with that email address.`,
-      403
+  const boardId = await withTransaction(async (connection) => {
+    // Lock invitation row so concurrent clicks cannot accept a single-use token twice
+    const [rows] = await connection.execute(
+      `SELECT * FROM board_invitations
+       WHERE token_hash = ? AND accepted_at IS NULL AND expires_at > UTC_TIMESTAMP()
+       LIMIT 1 FOR UPDATE`,
+      [tokenHash]
     );
-  }
 
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+    if (rows.length === 0) {
+      throw new AppError('This invitation link is invalid, already used, or expired', 400);
+    }
+
+    const invitation = rows[0];
+    if (invitation.email.toLowerCase() !== userEmail.toLowerCase()) {
+      throw new AppError(
+        `This private invitation was sent to ${invitation.email}. Please sign in with that email address.`,
+        403
+      );
+    }
 
     await connection.execute(
       `INSERT INTO board_members (id, board_id, user_id, role)
@@ -439,18 +438,17 @@ export async function acceptBoardInvitation(userId, userEmail, token) {
       [generateId(), invitation.board_id, userId, invitation.role]
     );
 
-    await connection.execute(
-      'UPDATE board_invitations SET accepted_at = UTC_TIMESTAMP() WHERE id = ?',
+    const [updateRes] = await connection.execute(
+      'UPDATE board_invitations SET accepted_at = UTC_TIMESTAMP() WHERE id = ? AND accepted_at IS NULL',
       [invitation.id]
     );
 
-    await connection.commit();
-  } catch (err) {
-    await connection.rollback();
-    throw err;
-  } finally {
-    connection.release();
-  }
+    if (updateRes.affectedRows === 0) {
+      throw new AppError('This invitation link has already been used', 409);
+    }
 
-  return getBoardById(invitation.board_id, userId);
+    return invitation.board_id;
+  });
+
+  return getBoardById(boardId, userId);
 }

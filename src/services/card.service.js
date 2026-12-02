@@ -1,4 +1,4 @@
-import { pool } from '../config/db.js';
+import { pool, withTransaction } from '../config/db.js';
 import { AppError } from '../utils/errors.js';
 import { generateId } from '../utils/crypto.js';
 import { publishEvent } from '../config/rabbitmq.js';
@@ -32,28 +32,34 @@ export async function createCard(userId, data) {
     throw new AppError('You do not have permission to add cards to this board', 403);
   }
 
-  const [maxRows] = await pool.execute(
-    'SELECT COALESCE(MAX(position), -1) AS max_pos FROM cards WHERE list_id = ? AND is_archived = FALSE',
-    [list.id]
-  );
-  const nextPosition = Number(maxRows[0].max_pos) + 1;
   const cardId = generateId();
 
-  await pool.execute(
-    `INSERT INTO cards (id, list_id, board_id, title, description, position, cover_color, due_date, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      cardId,
-      list.id,
-      list.board_id,
-      data.title,
-      data.description ?? null,
-      nextPosition,
-      data.coverColor ?? null,
-      data.dueDate ? new Date(data.dueDate) : null,
-      userId,
-    ]
-  );
+  await withTransaction(async (connection) => {
+    // Lock parent list row so concurrent card creations receive unique, ordered positions
+    await connection.execute('SELECT id FROM lists WHERE id = ? FOR UPDATE', [list.id]);
+
+    const [maxRows] = await connection.execute(
+      'SELECT COALESCE(MAX(position), -1) AS max_pos FROM cards WHERE list_id = ? AND is_archived = FALSE',
+      [list.id]
+    );
+    const nextPosition = Number(maxRows[0].max_pos) + 1;
+
+    await connection.execute(
+      `INSERT INTO cards (id, list_id, board_id, title, description, position, cover_color, due_date, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        cardId,
+        list.id,
+        list.board_id,
+        data.title,
+        data.description ?? null,
+        nextPosition,
+        data.coverColor ?? null,
+        data.dueDate ? new Date(data.dueDate) : null,
+        userId,
+      ]
+    );
+  });
 
   await logActivity({
     boardId: list.board_id,
@@ -245,13 +251,18 @@ export async function moveCard(cardId, userId, { targetListId, position }) {
 
   const sourceListId = card.list_id;
 
-  const connection = await pool.getConnection();
-  try {
-    await connection.beginTransaction();
+  await withTransaction(async (connection) => {
+    // Deterministic lock ordering prevents A <-> B circular deadlocks on concurrent moves
+    const listsToLock = [...new Set([sourceListId, targetListId])].sort();
+    const lockPlaceholders = listsToLock.map(() => '?').join(',');
+    await connection.execute(
+      `SELECT id FROM lists WHERE id IN (${lockPlaceholders}) ORDER BY id ASC FOR UPDATE`,
+      listsToLock
+    );
 
-    // Update target list cards order
+    // Update target list cards order under lock
     const [targetCards] = await connection.execute(
-      'SELECT id FROM cards WHERE list_id = ? AND is_archived = FALSE AND id != ? ORDER BY position ASC, created_at ASC',
+      'SELECT id FROM cards WHERE list_id = ? AND is_archived = FALSE AND id != ? ORDER BY position ASC, created_at ASC FOR UPDATE',
       [targetListId, cardId]
     );
     const targetIds = targetCards.map((c) => c.id);
@@ -269,7 +280,7 @@ export async function moveCard(cardId, userId, { targetListId, position }) {
     // Re-index source list if card moved across lists
     if (sourceListId !== targetListId) {
       const [sourceCards] = await connection.execute(
-        'SELECT id FROM cards WHERE list_id = ? AND is_archived = FALSE ORDER BY position ASC, created_at ASC',
+        'SELECT id FROM cards WHERE list_id = ? AND is_archived = FALSE ORDER BY position ASC, created_at ASC FOR UPDATE',
         [sourceListId]
       );
       for (let i = 0; i < sourceCards.length; i += 1) {
@@ -279,14 +290,7 @@ export async function moveCard(cardId, userId, { targetListId, position }) {
         ]);
       }
     }
-
-    await connection.commit();
-  } catch (err) {
-    await connection.rollback();
-    throw err;
-  } finally {
-    connection.release();
-  }
+  });
 
   const [sourceListRows] = await pool.execute('SELECT title FROM lists WHERE id = ? LIMIT 1', [
     sourceListId,
