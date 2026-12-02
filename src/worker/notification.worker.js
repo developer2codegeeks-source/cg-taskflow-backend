@@ -5,6 +5,8 @@ import { generateId } from '../utils/crypto.js';
 import { logMajorError } from '../utils/errorLogger.js';
 
 const QUEUE_NAME = 'cg_taskflow.notifications';
+const DLQ_NAME = 'cg_taskflow.notifications.dlq';
+const MAX_RECONNECT_DELAY_MS = 30000;
 
 async function getActorName(actorId) {
   if (!actorId) return 'A teammate';
@@ -124,6 +126,29 @@ async function handleEvent(eventName, data) {
   }
 }
 
+let activeConnection = null;
+let activeChannel = null;
+let shuttingDown = false;
+let reconnectAttempt = 0;
+
+function scheduleReconnect() {
+  if (shuttingDown) return;
+  reconnectAttempt += 1;
+  const delay = Math.min(MAX_RECONNECT_DELAY_MS, 2000 * 2 ** (reconnectAttempt - 1));
+  console.warn(`[Worker] Reconnecting to RabbitMQ in ${delay}ms (attempt ${reconnectAttempt})...`);
+  setTimeout(() => {
+    startWorker().catch((err) => {
+      logMajorError({
+        level: 'ERROR',
+        source: 'rabbitmq-worker-reconnect',
+        err,
+        message: `RabbitMQ reconnect failed: ${err.message}`,
+      });
+      scheduleReconnect();
+    });
+  }, delay);
+}
+
 async function startWorker() {
   if (!env.rabbitmq.url) {
     console.error('Missing RABBITMQ_URL in backend/.env. Paste your CloudAMQP URL to run the worker.');
@@ -131,19 +156,43 @@ async function startWorker() {
   }
 
   const connection = await amqp.connect(env.rabbitmq.url);
+  activeConnection = connection;
+  reconnectAttempt = 0;
+
+  connection.on('error', (err) => {
+    logMajorError({
+      level: 'ERROR',
+      source: 'rabbitmq-worker-connection',
+      err,
+      message: `RabbitMQ connection error: ${err.message}`,
+    });
+  });
+
+  connection.on('close', () => {
+    activeConnection = null;
+    activeChannel = null;
+    if (!shuttingDown) {
+      console.warn('[Worker] RabbitMQ connection closed unexpectedly.');
+      scheduleReconnect();
+    }
+  });
+
   const channel = await connection.createChannel();
+  activeChannel = channel;
 
   await channel.assertExchange(env.rabbitmq.exchange, 'topic', { durable: true });
   await channel.assertQueue(QUEUE_NAME, { durable: true });
+  await channel.assertQueue(DLQ_NAME, { durable: true });
   await channel.bindQueue(QUEUE_NAME, env.rabbitmq.exchange, 'card.#');
   channel.prefetch(10);
 
-  console.log(`[Worker] Listening for RabbitMQ events on "${QUEUE_NAME}"...`);
+  console.log(`[Worker] Listening for RabbitMQ events on "${QUEUE_NAME}" (DLQ: "${DLQ_NAME}")...`);
 
   channel.consume(QUEUE_NAME, async (msg) => {
     if (!msg) return;
+    const raw = msg.content.toString();
     try {
-      const parsed = JSON.parse(msg.content.toString());
+      const parsed = JSON.parse(raw);
       await handleEvent(parsed.event, parsed.data || {});
       console.log(`[Worker] Processed ${parsed.event}`);
       channel.ack(msg);
@@ -154,17 +203,50 @@ async function startWorker() {
         err,
         message: `Failed to process RabbitMQ message: ${err.message}`,
       });
-      channel.nack(msg, false, false);
+      // Route failed message to durable Dead-Letter Queue so no event is silently lost
+      try {
+        channel.sendToQueue(
+          DLQ_NAME,
+          Buffer.from(
+            JSON.stringify({
+              failedAt: new Date().toISOString(),
+              error: err.message,
+              rawPayload: raw,
+            })
+          ),
+          { persistent: true }
+        );
+      } catch {
+        // ignore DLQ publish error if channel is closing
+      }
+      channel.ack(msg);
     }
   });
 }
 
+async function shutdownWorker(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Worker] Received ${signal}. Shutting down cleanly...`);
+  try {
+    if (activeChannel) await activeChannel.close();
+    if (activeConnection) await activeConnection.close();
+    await pool.end();
+  } catch (err) {
+    console.error('[Worker] Shutdown error:', err.message);
+  }
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => shutdownWorker('SIGTERM'));
+process.on('SIGINT', () => shutdownWorker('SIGINT'));
+
 startWorker().catch((err) => {
   logMajorError({
     level: 'CRITICAL',
-    source: 'rabbitmq-worker-fatal',
+    source: 'rabbitmq-worker-startup',
     err,
-    message: `Worker fatal crash: ${err.message}`,
+    message: `Worker startup error: ${err.message}`,
   });
-  process.exit(1);
+  scheduleReconnect();
 });

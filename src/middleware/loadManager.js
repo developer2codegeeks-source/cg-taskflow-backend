@@ -1,5 +1,20 @@
+import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import { logMajorError } from '../utils/errorLogger.js';
+
+/**
+ * Attaches a unique X-Request-Id to every request & response for end-to-end tracing.
+ */
+export function requestIdMiddleware(req, res, next) {
+  const incoming = req.headers['x-request-id'];
+  const id =
+    typeof incoming === 'string' && incoming.trim().length > 0 && incoming.length <= 128
+      ? incoming.trim()
+      : crypto.randomUUID();
+  req.requestId = id;
+  res.setHeader('X-Request-Id', id);
+  return next();
+}
 
 const MAX_IN_FLIGHT = Number(process.env.MAX_IN_FLIGHT_REQUESTS || 100);
 const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS || 25000);

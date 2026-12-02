@@ -8,6 +8,7 @@ import {
   apiRateLimiter,
   getLoadStats,
   loadShedder,
+  requestIdMiddleware,
   requestTimeout,
   writeRateLimiter,
 } from './middleware/loadManager.js';
@@ -23,12 +24,14 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 const app = express();
 
 app.set('trust proxy', 1);
+app.set('etag', 'strong');
 
 const allowedOrigins = env.frontendUrl
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
 
+app.use(requestIdMiddleware);
 app.use(helmet());
 app.use(
   cors({

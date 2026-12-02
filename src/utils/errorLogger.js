@@ -50,6 +50,7 @@ export function logMajorError({
     date: getDateKey(now),
     level,
     source,
+    requestId: req?.requestId || null,
     statusCode,
     method: req?.method || null,
     url: req?.originalUrl || req?.url || null,
