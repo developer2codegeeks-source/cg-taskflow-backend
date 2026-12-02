@@ -12,19 +12,17 @@ const LOGS_DIR =
     : path.resolve(__dirname, '../../logs');
 
 /**
- * Returns ISO-8601 week identifier like "2026-W49".
+ * Returns UTC date key like "2026-12-03" for daily log rotation.
  */
-export function getIsoWeekKey(date = new Date()) {
-  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-  const dayNum = d.getUTCDay() || 7; // Monday = 1 .. Sunday = 7
-  d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  const weekNo = Math.ceil(((d - yearStart) / 86400000 + 1) / 7);
-  return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+export function getDateKey(date = new Date()) {
+  const yyyy = date.getUTCFullYear();
+  const mm = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(date.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
-export function getWeeklyLogFilePath(date = new Date()) {
-  return path.join(LOGS_DIR, `errors-${getIsoWeekKey(date)}.log`);
+export function getDailyLogFilePath(date = new Date()) {
+  return path.join(LOGS_DIR, `errors-${getDateKey(date)}.log`);
 }
 
 function ensureLogsDir() {
@@ -34,7 +32,7 @@ function ensureLogsDir() {
 }
 
 /**
- * Logs major server/database/concurrency errors into a weekly rotating log file.
+ * Logs major server/database/concurrency errors into a daily rotating log file.
  * Safe in both traditional servers and read-only serverless environments.
  */
 export function logMajorError({
@@ -49,7 +47,7 @@ export function logMajorError({
   const now = new Date();
   const entry = {
     timestamp: now.toISOString(),
-    week: getIsoWeekKey(now),
+    date: getDateKey(now),
     level,
     source,
     statusCode,
@@ -68,7 +66,7 @@ export function logMajorError({
 
   try {
     ensureLogsDir();
-    fs.appendFileSync(getWeeklyLogFilePath(now), line, 'utf8');
+    fs.appendFileSync(getDailyLogFilePath(now), line, 'utf8');
   } catch (fsErr) {
     console.error('[ErrorLogger] Failed writing to disk:', fsErr.message);
   }
