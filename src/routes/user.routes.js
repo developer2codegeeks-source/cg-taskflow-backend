@@ -9,5 +9,6 @@ router.use(requireAuth);
 router.get('/me', userController.getMe);
 router.patch('/me', userController.updateMe);
 router.patch('/me/password', userController.changePassword);
+router.get('/me/activity', userController.getActivity);
 
 export default router;

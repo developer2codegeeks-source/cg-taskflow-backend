@@ -38,3 +38,15 @@ export async function changePassword(req, res, next) {
     return next(err);
   }
 }
+
+export async function getActivity(req, res, next) {
+  try {
+    const activities = await userService.getUserActivityFeed(req.user.id);
+    return res.status(200).json({
+      success: true,
+      data: { activities },
+    });
+  } catch (err) {
+    return next(err);
+  }
+}

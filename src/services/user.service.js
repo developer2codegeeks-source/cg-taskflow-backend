@@ -75,3 +75,50 @@ export async function changeUserPassword(userId, { currentPassword, newPassword 
     [userId]
   );
 }
+
+export async function getUserActivityFeed(userId) {
+  const [rows] = await pool.execute(
+    `SELECT a.id, a.action, a.details, a.created_at,
+            a.board_id, b.title AS board_title, b.visibility AS board_visibility,
+            a.card_id, c.title AS card_title,
+            u.id AS user_id, u.name AS user_name
+     FROM activity_logs a
+     INNER JOIN boards b ON b.id = a.board_id
+     INNER JOIN users u ON u.id = a.user_id
+     LEFT JOIN cards c ON c.id = a.card_id
+     LEFT JOIN board_members bm ON bm.board_id = b.id AND bm.user_id = ?
+     LEFT JOIN workspace_members wm ON wm.workspace_id = b.workspace_id AND wm.user_id = ?
+     WHERE bm.user_id IS NOT NULL
+        OR (b.visibility = 'workspace' AND wm.user_id IS NOT NULL)
+        OR wm.role = 'admin'
+     ORDER BY a.created_at DESC
+     LIMIT 60`,
+    [userId, userId]
+  );
+
+  return rows.map((r) => {
+    let parsedDetails = null;
+    if (r.details) {
+      try {
+        parsedDetails = typeof r.details === 'string' ? JSON.parse(r.details) : r.details;
+      } catch {
+        parsedDetails = null;
+      }
+    }
+    return {
+      id: r.id,
+      action: r.action,
+      details: parsedDetails,
+      createdAt: r.created_at,
+      boardId: r.board_id,
+      boardTitle: r.board_title,
+      boardVisibility: r.board_visibility,
+      cardId: r.card_id,
+      cardTitle: r.card_title || parsedDetails?.cardTitle || parsedDetails?.title || null,
+      user: {
+        id: r.user_id,
+        name: r.user_name,
+      },
+    };
+  });
+}

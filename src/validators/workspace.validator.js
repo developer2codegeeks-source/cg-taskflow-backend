@@ -7,10 +7,13 @@ export const createWorkspaceSchema = z.object({
   description: z.string().trim().max(1000).nullable().optional(),
 });
 
+export const workspaceVisibilityEnum = z.enum(['private', 'public']);
+
 export const updateWorkspaceSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
     description: z.string().trim().max(1000).nullable().optional(),
+    visibility: workspaceVisibilityEnum.optional(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: 'At least one field must be provided',

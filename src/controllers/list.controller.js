@@ -10,6 +10,15 @@ export async function getBoardLists(req, res, next) {
   }
 }
 
+export async function getArchivedItems(req, res, next) {
+  try {
+    const archived = await listService.getArchivedItems(req.params.boardId, req.user.id);
+    return res.status(200).json({ success: true, data: archived });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 export async function createList(req, res, next) {
   try {
     const data = createListSchema.parse(req.body);

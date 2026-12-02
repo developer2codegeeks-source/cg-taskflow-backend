@@ -19,6 +19,7 @@ function formatWorkspace(row) {
     name: row.name,
     slug: row.slug,
     description: row.description || null,
+    visibility: row.visibility || 'private',
     ownerId: row.owner_id,
     role: row.role || undefined,
     memberCount: row.member_count !== undefined ? Number(row.member_count) : undefined,
@@ -137,6 +138,10 @@ export async function updateWorkspace(workspaceId, userId, updates) {
   if (updates.description !== undefined) {
     fields.push('description = ?');
     values.push(updates.description);
+  }
+  if (updates.visibility !== undefined) {
+    fields.push('visibility = ?');
+    values.push(updates.visibility);
   }
 
   if (fields.length > 0) {

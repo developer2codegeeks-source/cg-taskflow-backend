@@ -195,3 +195,43 @@ export async function deleteList(listId, userId) {
 
   await pool.execute('DELETE FROM lists WHERE id = ?', [listId]);
 }
+
+export async function getArchivedItems(boardId, userId) {
+  const { canView } = await getBoardAccess(boardId, userId);
+  if (!canView) {
+    throw new AppError('You do not have access to this board', 403);
+  }
+
+  const [[archivedLists], [archivedCards]] = await Promise.all([
+    pool.execute(
+      `SELECT * FROM lists
+       WHERE board_id = ? AND is_archived = TRUE
+       ORDER BY updated_at DESC`,
+      [boardId]
+    ),
+    pool.execute(
+      `SELECT c.id, c.list_id, c.board_id, c.title, c.cover_color, c.due_date, c.due_complete, c.updated_at,
+              l.title AS list_title
+       FROM cards c
+       INNER JOIN lists l ON l.id = c.list_id
+       WHERE c.board_id = ? AND c.is_archived = TRUE
+       ORDER BY c.updated_at DESC`,
+      [boardId]
+    ),
+  ]);
+
+  return {
+    lists: archivedLists.map(formatList),
+    cards: archivedCards.map((c) => ({
+      id: c.id,
+      listId: c.list_id,
+      listTitle: c.list_title,
+      boardId: c.board_id,
+      title: c.title,
+      coverColor: c.cover_color || null,
+      dueDate: c.due_date || null,
+      dueComplete: Boolean(c.due_complete),
+      updatedAt: c.updated_at,
+    })),
+  };
+}

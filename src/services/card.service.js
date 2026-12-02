@@ -288,13 +288,22 @@ export async function moveCard(cardId, userId, { targetListId, position }) {
     connection.release();
   }
 
+  const [sourceListRows] = await pool.execute('SELECT title FROM lists WHERE id = ? LIMIT 1', [
+    sourceListId,
+  ]);
+  const fromListTitle = sourceListRows[0]?.title || null;
+
   if (sourceListId !== targetListId) {
     await logActivity({
       boardId: card.board_id,
       cardId,
       userId,
       action: 'card_moved',
-      details: { toList: targetListRows[0].title },
+      details: {
+        cardTitle: card.title,
+        fromList: fromListTitle,
+        toList: targetListRows[0].title,
+      },
     });
     publishEvent('card.moved', {
       boardId: card.board_id,
